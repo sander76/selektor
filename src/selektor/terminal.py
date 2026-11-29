@@ -1,4 +1,5 @@
 from __future__ import annotations
+from enum import IntEnum, auto
 
 import curses
 import os
@@ -9,37 +10,36 @@ from dataclasses import dataclass, field
 from .matchers import open_in_pycharm, open_in_vim
 from .matching import Matched, find_matches
 
-ORANGE_COLOR = 20
-MATCH_HIGHLIGHT_PAIR = 1
-SELECTED_MATCH_PAIR = 2
-WINDOW_BACKGROUND_PAIR = 3
+ORANGE_COLOR = 208
 WINDOW_BACKGROUND_COLOR = 16
-WINDOW_BACKGROUND_FALLBACK = 234
+
+FOOTER_BG=10
+FOOTER_FG=20
 
 
-class Color:
-    _as_tuple: tuple[int, int, int] | None = None
+class ColorDefs:
+    def __init__(self):
+        curses.initscr()
+        if curses.has_colors():
+            curses.start_color()
 
-    def __init__(self, red: int, green: int, blue: int):
-        self._red = red
-        self._green = green
-        self._blue = blue
-
-    def _to_curses_color(self, color: int):
-        return round((color * 1000) / 255)
-
-    def as_tuple(self) -> tuple[int, int, int]:
-        if self._as_tuple is None:
-            self._as_tuple = (
-                self._to_curses_color(self._red),
-                self._to_curses_color(self._green),
-                self._to_curses_color(self._blue),
-            )
-        return self._as_tuple
+        self._defs:dict[tuple[int,int],int]={}
+        self._last_pair_nr:int=2
 
 
-PANELBACKGROUND = Color(20, 33, 61)
-MATCH_COLOR = Color(252, 163, 17)
+    def set(self,*,fg:int,bg:int)->int:
+        """Setting a foreground and background color will return a
+        corresponding colorpair definition.
+        """
+        if (fg,bg) not in self._defs:
+            self._last_pair_nr+=1
+            
+            curses.init_pair(self._last_pair_nr,fg,bg)   
+            self._defs[(fg,bg)] =self._last_pair_nr
+
+        return curses.color_pair( self._defs[(fg,bg)])
+
+COLORS=ColorDefs()
 
 
 @dataclass
@@ -136,21 +136,6 @@ def ensure_color_terminal() -> None:
         os.environ["TERM"] = "xterm-256color"
 
 
-def configure_curses_colors() -> None:
-    if not curses.has_colors():
-        return
-    curses.start_color()
-
-    curses.init_color(WINDOW_BACKGROUND_COLOR, *PANELBACKGROUND.as_tuple())
-    curses.init_color(ORANGE_COLOR, *MATCH_COLOR.as_tuple())
-
-    curses.init_pair(MATCH_HIGHLIGHT_PAIR, ORANGE_COLOR, WINDOW_BACKGROUND_COLOR)
-    curses.init_pair(SELECTED_MATCH_PAIR, ORANGE_COLOR, WINDOW_BACKGROUND_COLOR)
-    curses.init_pair(
-        WINDOW_BACKGROUND_PAIR, curses.COLOR_WHITE, WINDOW_BACKGROUND_COLOR
-    )
-
-
 @dataclass
 class CharRenderer:
     """Renders a single character."""
@@ -158,13 +143,14 @@ class CharRenderer:
     char: str
     matches: list[Matched] = field(default_factory=list, init=False)
 
-    def render(self):
-        attribute = curses.A_NORMAL
+    def render(self)->int:
+        color_pair = curses.A_NORMAL
         if self.matches:
-            attribute = curses.color_pair(MATCH_HIGHLIGHT_PAIR)
+            color_pair = COLORS.set(fg=ORANGE_COLOR,bg=WINDOW_BACKGROUND_COLOR )
         if any(match.selected for match in self.matches):
-            attribute = curses.color_pair(SELECTED_MATCH_PAIR) | curses.A_UNDERLINE
-        return attribute
+            color_pair = COLORS.set(fg=ORANGE_COLOR,bg=WINDOW_BACKGROUND_COLOR )| curses.A_UNDERLINE
+
+        return color_pair
 
 
 class LineCollection:
@@ -247,6 +233,7 @@ class LineCollection:
 
 
 def browse_on_terminal(line_collection: LineCollection) -> str | None:
+    ensure_color_terminal()
     state_manager = StateManager(
         opening_state=OpeningState(line_collection=line_collection),
         normal_state=NormalState(line_collection=line_collection),
@@ -264,20 +251,12 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
 
         footer = state_manager.current_state.footer()
         try:
-            screen.addnstr(rows - 1, 0, footer, usable_columns, curses.A_DIM)
+            screen.addnstr(rows - 1, 0, footer, usable_columns,COLORS.set(fg=FOOTER_FG,bg=FOOTER_BG))
         except curses.error:
             pass
         screen.refresh()
 
     def run(screen: curses.window) -> str | None:
-        ensure_color_terminal()
-        try:
-            configure_curses_colors()
-            if curses.has_colors():
-                screen.bkgd(" ", curses.color_pair(WINDOW_BACKGROUND_PAIR))
-            curses.curs_set(0)
-        except curses.error:
-            pass
         screen.keypad(True)
 
         while True:

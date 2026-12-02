@@ -1,5 +1,4 @@
 from __future__ import annotations
-from enum import IntEnum, auto
 
 import curses
 import os
@@ -13,8 +12,8 @@ from .matching import Matched, find_matches
 ORANGE_COLOR = 208
 WINDOW_BACKGROUND_COLOR = 16
 
-FOOTER_BG=10
-FOOTER_FG=20
+FOOTER_BG = 10
+FOOTER_FG = 20
 
 
 class ColorDefs:
@@ -23,23 +22,23 @@ class ColorDefs:
         if curses.has_colors():
             curses.start_color()
 
-        self._defs:dict[tuple[int,int],int]={}
-        self._last_pair_nr:int=2
+        self._defs: dict[tuple[int, int], int] = {}
+        self._last_pair_nr: int = 2
 
-
-    def set(self,*,fg:int,bg:int)->int:
+    def set(self, *, fg: int, bg: int) -> int:
         """Setting a foreground and background color will return a
         corresponding colorpair definition.
         """
-        if (fg,bg) not in self._defs:
-            self._last_pair_nr+=1
-            
-            curses.init_pair(self._last_pair_nr,fg,bg)   
-            self._defs[(fg,bg)] =self._last_pair_nr
+        if (fg, bg) not in self._defs:
+            self._last_pair_nr += 1
 
-        return curses.color_pair( self._defs[(fg,bg)])
+            curses.init_pair(self._last_pair_nr, fg, bg)
+            self._defs[(fg, bg)] = self._last_pair_nr
 
-COLORS=ColorDefs()
+        return curses.color_pair(self._defs[(fg, bg)])
+
+
+COLORS = ColorDefs()
 
 
 @dataclass
@@ -143,12 +142,15 @@ class CharRenderer:
     char: str
     matches: list[Matched] = field(default_factory=list, init=False)
 
-    def render(self)->int:
+    def render(self) -> int:
         color_pair = curses.A_NORMAL
         if self.matches:
-            color_pair = COLORS.set(fg=ORANGE_COLOR,bg=WINDOW_BACKGROUND_COLOR )
+            color_pair = COLORS.set(fg=ORANGE_COLOR, bg=WINDOW_BACKGROUND_COLOR)
         if any(match.selected for match in self.matches):
-            color_pair = COLORS.set(fg=ORANGE_COLOR,bg=WINDOW_BACKGROUND_COLOR )| curses.A_UNDERLINE
+            color_pair = (
+                COLORS.set(fg=ORANGE_COLOR, bg=WINDOW_BACKGROUND_COLOR)
+                | curses.A_UNDERLINE
+            )
 
         return color_pair
 
@@ -172,7 +174,11 @@ class LineCollection:
         row: int = 0
         col: int = 0
         for char in self.chars.values():
-            if char.char == "\n" or col == screen_width:
+            if char.char == "\n":
+                row += 1
+                col = 0
+                continue
+            if col == screen_width:
                 row += 1
                 col = 0
             yield row, col, char
@@ -181,7 +187,10 @@ class LineCollection:
     def render(self, screen: curses.window, screen_height: int, screen_width: int):
         screen.clear()
         all_chars = (*self._get_xy(screen_width),)
-        content_height = all_chars[-1][0]  # in rows
+        if not all_chars:
+            return
+        # Row indices start at zero, so the final index is one less than the row count.
+        content_height = all_chars[-1][0] + 1
 
         # we always draw the content from the bottom to the top.
         # if the content height  < screen_height, the top rows are empty
@@ -240,33 +249,40 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
     )
 
     def draw(screen: curses.window) -> None:
-        # Reserve the last row for the footer and the last column to avoid wrapping.
         rows, columns = screen.getmaxyx()
-        content_rows = max(rows - 2, 1)
         usable_columns = max(columns - 1, 0)
 
-        line_collection.render(
-            screen, screen_width=usable_columns, screen_height=content_rows
-        )
+        line_collection.render(screen, screen_width=usable_columns, screen_height=rows)
 
-        footer = state_manager.current_state.footer()
-        try:
-            screen.addnstr(rows - 1, 0, footer, usable_columns,COLORS.set(fg=FOOTER_FG,bg=FOOTER_BG))
-        except curses.error:
-            pass
+        if show_footer:
+            footer = state_manager.current_state.footer()
+            # Write the footer over the bottom line in the screen.
+            screen.addnstr(
+                rows - 1,
+                0,
+                footer,
+                usable_columns,
+                COLORS.set(fg=FOOTER_FG, bg=FOOTER_BG),
+            )
         screen.refresh()
 
     def run(screen: curses.window) -> str | None:
+        nonlocal show_footer
         screen.keypad(True)
 
         while True:
             draw(screen)
             key = screen.getch()
 
+            if key == ord("h"):
+                show_footer = not show_footer
+                continue
+
             result = state_manager.current_state.watch_key(key)
             if isinstance(result, Result):
                 return result.value
 
+    show_footer = False
     return curses.wrapper(run)
 
 

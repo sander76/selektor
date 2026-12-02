@@ -12,11 +12,13 @@ some-command | selektor - config.py
 ```
 
 The config file must define a `match` dictionary. Each named entry defines a
-`regex`, a `yank_action`, and a `return_action`. All entries are enabled;
-matches are browsed in the order they occur in the input. If matches overlap
-or begin at the same position, each is selectable. Both actions receive the
-matched text and return a string. Enter prints the `return_action` result;
-`yank_action` is reserved for yank support.
+`regex`, a `yank_action`, a `return_action`, and an `open_actions` dictionary.
+Open-action `key` values are single-character shortcuts shown with their names
+in the open menu. All entries are enabled; matches are browsed in the order they
+occur in the input.
+If matches overlap or begin at the same position, each is selectable. All
+actions receive the matched text and return a string. Enter prints the
+`return_action` result; `yank_action` is reserved for yank support.
 
 ```python
 match = {
@@ -24,6 +26,9 @@ match = {
         "regex": r"[\w./-]+\.py",
         "yank_action": lambda match: match,
         "return_action": lambda match: match,
+        "open_actions": {
+            "vim": {"key": "v", "action": lambda match: f"vim {match}"},
+        },
     },
 }
 ```

@@ -6,7 +6,7 @@ import runpy
 import sys
 from pathlib import Path
 
-from .matching import MatchRule
+from .matching import MatchRule, OpenAction
 from .terminal import browse
 
 
@@ -52,11 +52,31 @@ def load_match_rules(
         regex = options.get("regex")
         yank_action = options.get("yank_action")
         return_action = options.get("return_action")
+        open_actions = options.get("open_actions")
         if not isinstance(regex, str):
             parser.error(f"match {name!r} must define a string 'regex'")
         if not callable(yank_action) or not callable(return_action):
             parser.error(
                 f"match {name!r} must define callable 'yank_action' and 'return_action'"
+            )
+        if not isinstance(open_actions, dict):
+            parser.error(f"match {name!r} must define an 'open_actions' dictionary")
+        configured_open_actions = {}
+        for action_name, action_config in open_actions.items():
+            if not isinstance(action_name, str) or not isinstance(action_config, dict):
+                parser.error(
+                    f"open actions for match {name!r} must map names to dictionaries"
+                )
+            key = action_config.get("key")
+            action = action_config.get("action")
+            if not isinstance(key, str) or len(key) != 1 or not callable(action):
+                parser.error(
+                    f"open action {action_name!r} for match {name!r} must define "
+                    "a single-character 'key' and callable 'action'"
+                )
+            configured_open_actions[action_name] = OpenAction(
+                key=key,
+                action=action,
             )
         try:
             compiled_regex = re.compile(regex)
@@ -67,6 +87,7 @@ def load_match_rules(
             regex=compiled_regex,
             yank_action=yank_action,
             return_action=return_action,
+            open_actions=configured_open_actions,
         )
 
     return rules

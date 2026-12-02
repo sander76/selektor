@@ -6,10 +6,17 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class OpenAction:
+    key: str
+    action: Callable[[str], str]
+
+
+@dataclass(frozen=True)
 class MatchRule:
     regex: re.Pattern[str]
     yank_action: Callable[[str], str]
     return_action: Callable[[str], str]
+    open_actions: dict[str, OpenAction]
 
 
 @dataclass

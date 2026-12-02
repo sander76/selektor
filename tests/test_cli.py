@@ -15,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 from selektor.app import run
-from selektor.matching import MatchRule, find_matches
+from selektor.matching import MatchRule, OpenAction, find_matches
 from selektor.terminal import (
     LineCollection,
     NormalState,
@@ -36,6 +36,7 @@ def make_rules(*patterns: str) -> dict[str, MatchRule]:
             regex=re.compile(pattern),
             yank_action=lambda match: match,
             return_action=lambda match: match,
+            open_actions={},
         )
         for index, pattern in enumerate(patterns)
     }
@@ -59,6 +60,7 @@ def test_enter_uses_selected_match_return_action() -> None:
             regex=re.compile("foo"),
             yank_action=lambda match: match,
             return_action=lambda match: f"return:{match}",
+            open_actions={},
         )
     }
     collection = LineCollection("foo", find_matches(rules, "foo"))
@@ -107,6 +109,39 @@ def test_opening_state_returns_to_normal_state(key: int) -> None:
     opening_state.watch_key(key)
 
     assert state_manager.current_state is normal_state
+
+
+def test_opening_state_displays_and_runs_configured_actions() -> None:
+    rules = {
+        "python": MatchRule(
+            regex=re.compile("foo"),
+            yank_action=lambda match: match,
+            return_action=lambda match: match,
+            open_actions={
+                "vim": OpenAction(key="v", action=lambda match: f"vim {match}"),
+                "pycharm": OpenAction(key="p", action=lambda match: f"pycharm {match}"),
+            },
+        )
+    }
+    collection = LineCollection("foo", find_matches(rules, "foo"))
+    opening_state = OpeningState(line_collection=collection)
+
+    assert opening_state.footer() == "v: vim  p: pycharm  b: exit open mode"
+    vim_result = opening_state.watch_key(ord("v"))
+    pycharm_result = opening_state.watch_key(ord("p"))
+
+    assert vim_result is not None
+    assert vim_result.value == "vim foo"
+    assert pycharm_result is not None
+    assert pycharm_result.value == "pycharm foo"
+
+
+def test_opening_state_reports_when_no_actions_are_configured() -> None:
+    rules = make_rules("foo")
+    collection = LineCollection("foo", find_matches(rules, "foo"))
+    opening_state = OpeningState(line_collection=collection)
+
+    assert opening_state.footer() == "No open actions available  b: exit open mode"
 
 
 def test_initial_terminal_view_selects_last_match_and_shows_bottom(

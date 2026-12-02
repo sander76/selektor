@@ -6,8 +6,7 @@ import sys
 from collections.abc import Generator
 from dataclasses import dataclass, field
 
-from .matchers import open_in_pycharm, open_in_vim
-from .matching import Matched, find_matches
+from .matching import Matched, MatchRule, find_matches
 
 ORANGE_COLOR = 208
 WINDOW_BACKGROUND_COLOR = 16
@@ -102,10 +101,13 @@ class NormalState(State):
         if key in (ord("q"), 27):
             return Result(None)
         if key in (curses.KEY_ENTER, 10, 13):
-            if not self.line_collection.matches:
+            selected_match = self.line_collection.selected_match
+            if selected_match is None:
                 return Result(None)
 
-            return Result(self.line_collection.selected_text)
+            return Result(
+                selected_match.rule.return_action(selected_match.match.group(0))
+            )
         if key == ord("n"):
             self.line_collection.select_next()
         elif key == ord("N"):
@@ -117,16 +119,29 @@ class NormalState(State):
 @dataclass
 class OpeningState(State):
     def footer(self) -> str:
-        return "v: open in vim  p: open in pycharm  b: exit open mode"
+        selected_match = self.line_collection.selected_match
+        if selected_match is None or not selected_match.rule.open_actions:
+            return "No open actions available  b: exit open mode"
+
+        shortcuts = "  ".join(
+            f"{action.key}: {name}"
+            for name, action in selected_match.rule.open_actions.items()
+        )
+        return f"{shortcuts}  b: exit open mode"
 
     def watch_key(self, key: int) -> Result | None:
-        assert self.line_collection.selected_text is not None  # make type checker happy
-        if key == ord("v"):
-            return Result(open_in_vim(self.line_collection.selected_text))
-        if key == ord("p"):
-            return Result(open_in_pycharm(self.line_collection.selected_text))
         if key in (ord("b"), 27):
             self.state_manager.set_state(self.state_manager.normal_state)
+            return None
+
+        selected_match = self.line_collection.selected_match
+        if selected_match is None:
+            return None
+
+        match_text = selected_match.match.group(0)
+        for open_action in selected_match.rule.open_actions.values():
+            if key == ord(open_action.key):
+                return Result(open_action.action(match_text))
 
 
 def ensure_color_terminal() -> None:
@@ -221,9 +236,16 @@ class LineCollection:
 
     @property
     def selected_text(self) -> str | None:
+        selected_match = self.selected_match
+        if selected_match is None:
+            return None
+        return selected_match.match.group(0)
+
+    @property
+    def selected_match(self) -> Matched | None:
         if self._selected_index is None:
             return None
-        return self.matches[self._selected_index].match.group(0)
+        return self.matches[self._selected_index]
 
     def select_next(self) -> None:
         self._select_by(1)
@@ -286,8 +308,8 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
     return curses.wrapper(run)
 
 
-def browse(text: str, patterns: list[str]) -> str | None:
-    matches = find_matches(patterns, text)
+def browse(text: str, rules: dict[str, MatchRule]) -> str | None:
+    matches = find_matches(rules, text)
     line_collection = LineCollection(text, matches)
 
     if sys.stdin.isatty() and sys.stdout.isatty():

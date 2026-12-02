@@ -1,12 +1,28 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class OpenAction:
+    key: str
+    action: Callable[[str], str]
+
+
+@dataclass(frozen=True)
+class MatchRule:
+    regex: re.Pattern[str]
+    yank_action: Callable[[str], str]
+    return_action: Callable[[str], str]
+    open_actions: dict[str, OpenAction]
 
 
 @dataclass
 class Matched:
     match: re.Match[str]
+    rule: MatchRule
 
     start: int
     """match start idx."""
@@ -17,19 +33,18 @@ class Matched:
     selected: bool = False
 
 
-def find_matches(patterns: list[str], text: str) -> list[Matched]:
-    line_starts = [0]
-    line_starts.extend(index + 1 for index, char in enumerate(text) if char == "\n")
+def find_matches(rules: dict[str, MatchRule], text: str) -> list[Matched]:
     matches = []
 
-    for pattern in patterns:
-        for match in re.finditer(pattern, text):
+    for rule in rules.values():
+        for match in rule.regex.finditer(text):
             start, end = match.span()
             if start == end:
                 continue
             matches.append(
                 Matched(
                     match=match,
+                    rule=rule,
                     start=start,
                     end=end,
                 )

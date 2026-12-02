@@ -2,6 +2,7 @@ import curses
 import fcntl
 import os
 import pty
+import re
 import select
 import signal
 import struct
@@ -14,7 +15,7 @@ from unittest.mock import Mock
 import pytest
 
 from selektor.app import run
-from selektor.matching import find_matches
+from selektor.matching import MatchRule, OpenAction, find_matches
 from selektor.terminal import (
     LineCollection,
     NormalState,
@@ -26,23 +27,53 @@ from selektor.terminal import (
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 INPUT_FILE = Path(__file__).with_name("test_input.txt")
 HAS_TERMINAL = os.name == "posix" and Path("/dev/tty").exists()
+CONFIG_FILE = Path(__file__).with_name("cli_config.py")
+
+
+def make_rules(*patterns: str) -> dict[str, MatchRule]:
+    return {
+        str(index): MatchRule(
+            regex=re.compile(pattern),
+            yank_action=lambda match: match,
+            return_action=lambda match: match,
+            open_actions={},
+        )
+        for index, pattern in enumerate(patterns)
+    }
 
 
 def test_matches_multiple_regexes_in_input_order() -> None:
-    matches = find_matches([r"c.t", r"b.."], "bar cat bat")
+    matches = find_matches(make_rules(r"c.t", r"b.."), "bar cat bat")
 
     assert [match.match.group(0) for match in matches] == ["bar", "cat", "bat"]
 
 
 def test_ignores_zero_width_matches() -> None:
-    matches = find_matches([r"(?=a)", "a"], "a")
+    matches = find_matches(make_rules(r"(?=a)", "a"), "a")
 
     assert [match.match.group(0) for match in matches] == ["a"]
 
 
+def test_enter_uses_selected_match_return_action() -> None:
+    rules = {
+        "python": MatchRule(
+            regex=re.compile("foo"),
+            yank_action=lambda match: match,
+            return_action=lambda match: f"return:{match}",
+            open_actions={},
+        )
+    }
+    collection = LineCollection("foo", find_matches(rules, "foo"))
+
+    result = NormalState(line_collection=collection).watch_key(10)
+
+    assert result is not None
+    assert result.value == "return:foo"
+
+
 def test_line_collection_tracks_matches_and_selection() -> None:
     text = "foo bar\nfoo"
-    matches = find_matches(["foo", "bar"], text)
+    matches = find_matches(make_rules("foo", "bar"), text)
     collection = LineCollection(text, matches)
     first, second, third = collection.matches
 
@@ -66,7 +97,7 @@ def test_line_collection_tracks_matches_and_selection() -> None:
 
 @pytest.mark.parametrize("key", [ord("b"), 27])
 def test_opening_state_returns_to_normal_state(key: int) -> None:
-    collection = LineCollection("foo", find_matches(["foo"], "foo"))
+    collection = LineCollection("foo", find_matches(make_rules("foo"), "foo"))
     normal_state = NormalState(line_collection=collection)
     opening_state = OpeningState(line_collection=collection)
     state_manager = StateManager(
@@ -78,6 +109,39 @@ def test_opening_state_returns_to_normal_state(key: int) -> None:
     opening_state.watch_key(key)
 
     assert state_manager.current_state is normal_state
+
+
+def test_opening_state_displays_and_runs_configured_actions() -> None:
+    rules = {
+        "python": MatchRule(
+            regex=re.compile("foo"),
+            yank_action=lambda match: match,
+            return_action=lambda match: match,
+            open_actions={
+                "vim": OpenAction(key="v", action=lambda match: f"vim {match}"),
+                "pycharm": OpenAction(key="p", action=lambda match: f"pycharm {match}"),
+            },
+        )
+    }
+    collection = LineCollection("foo", find_matches(rules, "foo"))
+    opening_state = OpeningState(line_collection=collection)
+
+    assert opening_state.footer() == "v: vim  p: pycharm  b: exit open mode"
+    vim_result = opening_state.watch_key(ord("v"))
+    pycharm_result = opening_state.watch_key(ord("p"))
+
+    assert vim_result is not None
+    assert vim_result.value == "vim foo"
+    assert pycharm_result is not None
+    assert pycharm_result.value == "pycharm foo"
+
+
+def test_opening_state_reports_when_no_actions_are_configured() -> None:
+    rules = make_rules("foo")
+    collection = LineCollection("foo", find_matches(rules, "foo"))
+    opening_state = OpeningState(line_collection=collection)
+
+    assert opening_state.footer() == "No open actions available  b: exit open mode"
 
 
 def test_initial_terminal_view_selects_last_match_and_shows_bottom(
@@ -111,7 +175,9 @@ def test_initial_terminal_view_selects_last_match_and_shows_bottom(
             return 10
 
     text = "line 0\nline 1\nline 2\nline 3\nlast match"
-    collection = LineCollection(text, find_matches(["line 0", "last match"], text))
+    collection = LineCollection(
+        text, find_matches(make_rules("line 0", "last match"), text)
+    )
     screen = Screen()
     monkeypatch.setattr("selektor.terminal.curses.wrapper", lambda run: run(screen))
     monkeypatch.setattr("selektor.terminal.curses.has_colors", lambda: False)
@@ -127,7 +193,7 @@ def test_line_render_uses_selected_match_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     text = "foo bar"
-    collection = LineCollection(text, find_matches(["foo", "bar"], text))
+    collection = LineCollection(text, find_matches(make_rules("foo", "bar"), text))
     screen = Mock()
     monkeypatch.setattr("selektor.terminal.curses.color_pair", lambda pair: pair)
 
@@ -150,15 +216,15 @@ def test_dash_argument_reads_stdin_even_when_stdin_is_a_terminal(
     monkeypatch.setattr(sys, "stdin", stdin)
     monkeypatch.setattr(
         "selektor.app.browse",
-        lambda text, patterns: "match",
+        lambda text, rules: "match",
     )
 
-    assert run(["-", "match"]) == 0
+    assert run(["-", str(CONFIG_FILE)]) == 0
     assert capsys.readouterr().out == "match\n"
 
 
 @pytest.mark.parametrize("argv", [[], ["-"]])
-def test_source_and_regex_arguments_are_required(argv: list[str]) -> None:
+def test_source_and_config_arguments_are_required(argv: list[str]) -> None:
     with pytest.raises(SystemExit) as error:
         run(argv)
 
@@ -171,7 +237,7 @@ def test_source_and_regex_arguments_are_required(argv: list[str]) -> None:
     ("keys", "expected"),
     [
         (b"\r", b"another_file.py\n"),
-        (b"op", b"vim another_file.py\n"),
+        (b"ov", b"vim another_file.py\n"),
     ],
     ids=["select", "open-in-vim"],
 )
@@ -198,11 +264,10 @@ def test_selects_match_and_writes_only_to_stdout(
             [str(PROJECT_ROOT / "src"), env.get("PYTHONPATH", "")]
         )
         env["TERM"] = "xterm-256color"
-        patterns = [r"some_file\.py", r"another_file\.py"]
         if input_mode == "stdin-marker":
-            arguments = ["-", *patterns]
+            arguments = ["-", str(CONFIG_FILE)]
         else:
-            arguments = [str(INPUT_FILE), *patterns]
+            arguments = [str(INPUT_FILE), str(CONFIG_FILE)]
         os.execve(sys.executable, [sys.executable, "-m", "selektor", *arguments], env)
 
     os.close(stdout_write)

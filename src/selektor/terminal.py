@@ -1,5 +1,4 @@
 from __future__ import annotations
-from enum import IntEnum, auto
 
 import curses
 import os
@@ -8,13 +7,13 @@ from collections.abc import Generator
 from dataclasses import dataclass, field
 
 from .matchers import open_in_pycharm, open_in_vim
-from .matching import Matched, find_matches
+from .matching import Matched, MatchRule, find_matches
 
 ORANGE_COLOR = 208
 WINDOW_BACKGROUND_COLOR = 16
 
-FOOTER_BG=10
-FOOTER_FG=20
+FOOTER_BG = 10
+FOOTER_FG = 20
 
 
 class ColorDefs:
@@ -23,23 +22,23 @@ class ColorDefs:
         if curses.has_colors():
             curses.start_color()
 
-        self._defs:dict[tuple[int,int],int]={}
-        self._last_pair_nr:int=2
+        self._defs: dict[tuple[int, int], int] = {}
+        self._last_pair_nr: int = 2
 
-
-    def set(self,*,fg:int,bg:int)->int:
+    def set(self, *, fg: int, bg: int) -> int:
         """Setting a foreground and background color will return a
         corresponding colorpair definition.
         """
-        if (fg,bg) not in self._defs:
-            self._last_pair_nr+=1
-            
-            curses.init_pair(self._last_pair_nr,fg,bg)   
-            self._defs[(fg,bg)] =self._last_pair_nr
+        if (fg, bg) not in self._defs:
+            self._last_pair_nr += 1
 
-        return curses.color_pair( self._defs[(fg,bg)])
+            curses.init_pair(self._last_pair_nr, fg, bg)
+            self._defs[(fg, bg)] = self._last_pair_nr
 
-COLORS=ColorDefs()
+        return curses.color_pair(self._defs[(fg, bg)])
+
+
+COLORS = ColorDefs()
 
 
 @dataclass
@@ -103,10 +102,13 @@ class NormalState(State):
         if key in (ord("q"), 27):
             return Result(None)
         if key in (curses.KEY_ENTER, 10, 13):
-            if not self.line_collection.matches:
+            selected_match = self.line_collection.selected_match
+            if selected_match is None:
                 return Result(None)
 
-            return Result(self.line_collection.selected_text)
+            return Result(
+                selected_match.rule.return_action(selected_match.match.group(0))
+            )
         if key == ord("n"):
             self.line_collection.select_next()
         elif key == ord("N"):
@@ -143,12 +145,15 @@ class CharRenderer:
     char: str
     matches: list[Matched] = field(default_factory=list, init=False)
 
-    def render(self)->int:
+    def render(self) -> int:
         color_pair = curses.A_NORMAL
         if self.matches:
-            color_pair = COLORS.set(fg=ORANGE_COLOR,bg=WINDOW_BACKGROUND_COLOR )
+            color_pair = COLORS.set(fg=ORANGE_COLOR, bg=WINDOW_BACKGROUND_COLOR)
         if any(match.selected for match in self.matches):
-            color_pair = COLORS.set(fg=ORANGE_COLOR,bg=WINDOW_BACKGROUND_COLOR )| curses.A_UNDERLINE
+            color_pair = (
+                COLORS.set(fg=ORANGE_COLOR, bg=WINDOW_BACKGROUND_COLOR)
+                | curses.A_UNDERLINE
+            )
 
         return color_pair
 
@@ -212,9 +217,16 @@ class LineCollection:
 
     @property
     def selected_text(self) -> str | None:
+        selected_match = self.selected_match
+        if selected_match is None:
+            return None
+        return selected_match.match.group(0)
+
+    @property
+    def selected_match(self) -> Matched | None:
         if self._selected_index is None:
             return None
-        return self.matches[self._selected_index].match.group(0)
+        return self.matches[self._selected_index]
 
     def select_next(self) -> None:
         self._select_by(1)
@@ -251,7 +263,13 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
 
         footer = state_manager.current_state.footer()
         try:
-            screen.addnstr(rows - 1, 0, footer, usable_columns,COLORS.set(fg=FOOTER_FG,bg=FOOTER_BG))
+            screen.addnstr(
+                rows - 1,
+                0,
+                footer,
+                usable_columns,
+                COLORS.set(fg=FOOTER_FG, bg=FOOTER_BG),
+            )
         except curses.error:
             pass
         screen.refresh()
@@ -270,8 +288,8 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
     return curses.wrapper(run)
 
 
-def browse(text: str, patterns: list[str]) -> str | None:
-    matches = find_matches(patterns, text)
+def browse(text: str, rules: dict[str, MatchRule]) -> str | None:
+    matches = find_matches(rules, text)
     line_collection = LineCollection(text, matches)
 
     if sys.stdin.isatty() and sys.stdout.isatty():

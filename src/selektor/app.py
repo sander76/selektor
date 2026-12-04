@@ -3,6 +3,8 @@ from __future__ import annotations
 import argparse
 import re
 import runpy
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -93,6 +95,44 @@ def load_match_rules(
     return rules
 
 
+def copy_to_clipboard(value: str) -> None:
+    if sys.platform == "darwin":
+        candidates = (("pbcopy",),)
+        unavailable_message = "clipboard copying requires pbcopy"
+    elif sys.platform.startswith("linux"):
+        candidates = (
+            ("wl-copy",),
+            ("xclip", "-selection", "clipboard"),
+            ("xsel", "--clipboard", "--input"),
+        )
+        unavailable_message = (
+            "clipboard copying requires wl-copy, xclip, or xsel on Linux"
+        )
+    else:
+        raise RuntimeError(f"clipboard copying is not supported on {sys.platform}")
+
+    command = next(
+        (candidate for candidate in candidates if shutil.which(candidate[0])),
+        None,
+    )
+    if command is None:
+        raise RuntimeError(unavailable_message)
+
+    try:
+        subprocess.run(
+            command,
+            input=value,
+            text=True,
+            check=True,
+            capture_output=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = getattr(error, "stderr", None) or str(error)
+        raise RuntimeError(
+            f"could not copy to clipboard using {command[0]}: {detail.strip()}"
+        ) from error
+
+
 def run(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -112,12 +152,15 @@ def run(argv: list[str] | None = None) -> int:
     rules = load_match_rules(Path(args.config), parser)
 
     try:
-        selected_text = browse(text, rules)
+        result = browse(text, rules)
+        if result.action == "yank" and result.value is not None:
+            copy_to_clipboard(result.value)
     except RuntimeError as error:
-        parser.error(str(error))
+        raise SystemExit(str(error)) from error
 
-    if selected_text is None:
+    if result.value is None:
         return 1
 
-    print(selected_text)
+    if result.action == "return":
+        print(result.value)
     return 0

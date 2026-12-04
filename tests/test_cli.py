@@ -6,6 +6,7 @@ import re
 import select
 import signal
 import struct
+import subprocess
 import sys
 import termios
 import time
@@ -14,12 +15,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from selektor.app import run
+from selektor.app import copy_to_clipboard, run
 from selektor.matching import MatchRule, OpenAction, find_matches
 from selektor.terminal import (
     LineCollection,
     NormalState,
     OpeningState,
+    Result,
     StateManager,
     browse_on_terminal,
 )
@@ -69,6 +71,29 @@ def test_enter_uses_selected_match_return_action() -> None:
 
     assert result is not None
     assert result.value == "return:foo"
+    assert result.action == "return"
+
+
+def test_y_uses_selected_match_yank_action() -> None:
+    rules = {
+        "python": MatchRule(
+            regex=re.compile("foo"),
+            yank_action=lambda match: f"yank:{match}",
+            return_action=lambda match: f"return:{match}",
+            open_actions={},
+        )
+    }
+    collection = LineCollection("foo", find_matches(rules, "foo"))
+
+    result = NormalState(line_collection=collection).watch_key(ord("y"))
+
+    assert result == Result("yank:foo", action="yank")
+
+
+def test_y_without_matches_does_not_exit() -> None:
+    collection = LineCollection("no match", [])
+
+    assert NormalState(line_collection=collection).watch_key(ord("y")) is None
 
 
 def test_line_collection_tracks_matches_and_selection() -> None:
@@ -185,7 +210,7 @@ def test_initial_terminal_view_selects_last_match_and_shows_bottom(
     monkeypatch.setattr("selektor.terminal.ensure_color_terminal", lambda: None)
     monkeypatch.setattr("selektor.terminal.configure_curses_colors", lambda: None)
 
-    assert browse_on_terminal(collection) == "last match"
+    assert browse_on_terminal(collection) == Result("last match")
     assert screen.rendered == [(0, "line 3"), (1, "last match")]
 
 
@@ -216,11 +241,119 @@ def test_dash_argument_reads_stdin_even_when_stdin_is_a_terminal(
     monkeypatch.setattr(sys, "stdin", stdin)
     monkeypatch.setattr(
         "selektor.app.browse",
-        lambda text, rules: "match",
+        lambda text, rules: Result("match"),
     )
 
     assert run(["-", str(CONFIG_FILE)]) == 0
     assert capsys.readouterr().out == "match\n"
+
+
+def test_yank_copies_result_without_writing_stdout(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    copied: list[str] = []
+    monkeypatch.setattr(
+        "selektor.app.browse",
+        lambda text, rules: Result("copied value", action="yank"),
+    )
+    monkeypatch.setattr("selektor.app.copy_to_clipboard", copied.append)
+
+    assert run([str(INPUT_FILE), str(CONFIG_FILE)]) == 0
+    assert copied == ["copied value"]
+    assert capsys.readouterr().out == ""
+
+
+def test_copy_to_clipboard_uses_available_linux_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_command = Mock()
+    monkeypatch.setattr("selektor.app.sys.platform", "linux")
+    monkeypatch.setattr(
+        "selektor.app.shutil.which",
+        lambda name: "/usr/bin/xclip" if name == "xclip" else None,
+    )
+    monkeypatch.setattr("selektor.app.subprocess.run", run_command)
+
+    copy_to_clipboard("copied value")
+
+    run_command.assert_called_once_with(
+        ("xclip", "-selection", "clipboard"),
+        input="copied value",
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_copy_to_clipboard_does_not_try_another_command_after_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_command = Mock(
+        side_effect=subprocess.CalledProcessError(
+            1, ("wl-copy",), stderr="clipboard unavailable"
+        )
+    )
+    which = Mock(side_effect=lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr("selektor.app.sys.platform", "linux")
+    monkeypatch.setattr("selektor.app.shutil.which", which)
+    monkeypatch.setattr("selektor.app.subprocess.run", run_command)
+
+    with pytest.raises(RuntimeError, match="wl-copy: clipboard unavailable"):
+        copy_to_clipboard("copied value")
+
+    run_command.assert_called_once_with(
+        ("wl-copy",),
+        input="copied value",
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+    which.assert_called_once_with("wl-copy")
+
+
+def test_copy_to_clipboard_uses_pbcopy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_command = Mock()
+    monkeypatch.setattr("selektor.app.sys.platform", "darwin")
+    monkeypatch.setattr("selektor.app.shutil.which", lambda name: "/usr/bin/pbcopy")
+    monkeypatch.setattr("selektor.app.subprocess.run", run_command)
+
+    copy_to_clipboard("copied value")
+
+    run_command.assert_called_once_with(
+        ("pbcopy",),
+        input="copied value",
+        text=True,
+        check=True,
+        capture_output=True,
+    )
+
+
+def test_copy_to_clipboard_reports_missing_command(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("selektor.app.sys.platform", "darwin")
+    monkeypatch.setattr("selektor.app.shutil.which", lambda name: None)
+
+    with pytest.raises(RuntimeError, match="requires pbcopy"):
+        copy_to_clipboard("copied value")
+
+
+def test_yank_reports_clipboard_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail_to_copy(value: str) -> None:
+        raise RuntimeError("clipboard failed")
+
+    monkeypatch.setattr(
+        "selektor.app.browse",
+        lambda text, rules: Result("copied value", action="yank"),
+    )
+    monkeypatch.setattr("selektor.app.copy_to_clipboard", fail_to_copy)
+
+    with pytest.raises(SystemExit) as error:
+        run([str(INPUT_FILE), str(CONFIG_FILE)])
+
+    assert error.value.code == "clipboard failed"
 
 
 @pytest.mark.parametrize("argv", [[], ["-"]])

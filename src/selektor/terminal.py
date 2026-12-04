@@ -3,8 +3,10 @@ from __future__ import annotations
 import curses
 import os
 import sys
+from abc import ABC, abstractmethod
 from collections.abc import Generator
 from dataclasses import dataclass, field
+from typing import Literal
 
 from .matching import Matched, MatchRule, find_matches
 
@@ -16,7 +18,7 @@ FOOTER_FG = 20
 
 
 class ColorDefs:
-    def __init__(self):
+    def __init__(self) -> None:
         curses.initscr()
         if curses.has_colors():
             curses.start_color()
@@ -41,7 +43,7 @@ COLORS = ColorDefs()
 
 
 @dataclass
-class State:
+class State(ABC):
     """State object.
 
     Defines the state of the tui like relevant keybindings and header info.
@@ -56,11 +58,13 @@ class State:
             return self._state_manager
         raise AttributeError("state manager is None")
 
+    @abstractmethod
     def footer(self) -> str: ...
 
+    @abstractmethod
     def watch_key(self, key: int) -> Result | None: ...
 
-    def add_parent(self, parent: StateManager):
+    def add_parent(self, parent: StateManager) -> None:
         self._state_manager = parent
 
 
@@ -82,6 +86,7 @@ class StateManager:
 @dataclass
 class Result:
     value: str | None
+    action: Literal["return", "yank"] = "return"
 
 
 @dataclass
@@ -91,29 +96,41 @@ class NormalState(State):
             footer = (
                 f"Match {self.line_collection.selected_number}/"
                 f"{len(self.line_collection.matches)}: {self.line_collection.selected_text}  "
-                "n: next  N: previous  o: open...  Enter: select  q: quit"
+                "n: next  N: previous  o: open...  y: yank  Enter: select  q: quit"
             )
         else:
             footer = "No matches found. Press Enter or q to quit."
         return footer
 
     def watch_key(self, key: int) -> Result | None:
+        return_obj = None
         if key in (ord("q"), 27):
-            return Result(None)
+            return_obj = Result(None)
         if key in (curses.KEY_ENTER, 10, 13):
             selected_match = self.line_collection.selected_match
             if selected_match is None:
-                return Result(None)
-
-            return Result(
-                selected_match.rule.return_action(selected_match.match.group(0))
-            )
+                return_obj = Result(None)
+            else:
+                return_obj = Result(
+                    selected_match.rule.return_action(selected_match.match.group(0))
+                )
+        if key == ord("y"):
+            selected_match = self.line_collection.selected_match
+            if selected_match is None:
+                return_obj = None
+            else:
+                return_obj = Result(
+                    selected_match.rule.yank_action(selected_match.match.group(0)),
+                    action="yank",
+                )
         if key == ord("n"):
             self.line_collection.select_next()
         elif key == ord("N"):
             self.line_collection.select_previous()
         elif key == ord("o") and self.line_collection.selected_text is not None:
             self.state_manager.set_state(self.state_manager.opening_state)
+
+        return return_obj
 
 
 @dataclass
@@ -130,18 +147,20 @@ class OpeningState(State):
         return f"{shortcuts}  b: exit open mode"
 
     def watch_key(self, key: int) -> Result | None:
+        return_obj = None
         if key in (ord("b"), 27):
             self.state_manager.set_state(self.state_manager.normal_state)
-            return None
 
         selected_match = self.line_collection.selected_match
         if selected_match is None:
-            return None
+            return_obj = None
+        else:
+            match_text = selected_match.match.group(0)
+            for open_action in selected_match.rule.open_actions.values():
+                if key == ord(open_action.key):
+                    return_obj = Result(open_action.action(match_text))
 
-        match_text = selected_match.match.group(0)
-        for open_action in selected_match.rule.open_actions.values():
-            if key == ord(open_action.key):
-                return Result(open_action.action(match_text))
+        return return_obj
 
 
 def ensure_color_terminal() -> None:
@@ -171,6 +190,8 @@ class CharRenderer:
 
 
 class LineCollection:
+    _selected_index: int | None
+
     def __init__(self, text: str, matches: list[Matched]) -> None:
         self.chars = {idx: CharRenderer(char=char) for idx, char in enumerate(text)}
         for match in matches:
@@ -263,7 +284,7 @@ class LineCollection:
         self.matches[self._selected_index].selected = True
 
 
-def browse_on_terminal(line_collection: LineCollection) -> str | None:
+def browse_on_terminal(line_collection: LineCollection) -> Result:
     ensure_color_terminal()
     state_manager = StateManager(
         opening_state=OpeningState(line_collection=line_collection),
@@ -288,7 +309,7 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
             )
         screen.refresh()
 
-    def run(screen: curses.window) -> str | None:
+    def run(screen: curses.window) -> Result:
         nonlocal show_footer
         screen.keypad(True)
 
@@ -302,13 +323,13 @@ def browse_on_terminal(line_collection: LineCollection) -> str | None:
 
             result = state_manager.current_state.watch_key(key)
             if isinstance(result, Result):
-                return result.value
+                return result
 
     show_footer = False
     return curses.wrapper(run)
 
 
-def browse(text: str, rules: dict[str, MatchRule]) -> str | None:
+def browse(text: str, rules: dict[str, MatchRule]) -> Result:
     matches = find_matches(rules, text)
     line_collection = LineCollection(text, matches)
 

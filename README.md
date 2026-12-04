@@ -1,10 +1,8 @@
 # selektor
 
-`selektor` lets you browse configured matches in a file or piped text from your
-terminal. Pass the input source and a Python config file. The first match is
-selected; press `n` to move to the next match (cycling back to the first), then
-press Enter to print the selected match's `return_action` result to stdout.
-Press `q` or Escape to quit without selecting.
+Use selection patterns to select text in your visible screen buffer and do things with it,
+like yank it or print it to the current prompt.
+
 
 ```sh
 selektor path/to/file config.py
@@ -18,7 +16,9 @@ in the open menu. All entries are enabled; matches are browsed in the order they
 occur in the input.
 If matches overlap or begin at the same position, each is selectable. All
 actions receive the matched text and return a string. Enter prints the
-`return_action` result; `yank_action` is reserved for yank support.
+`return_action` result, and `y` copies the `yank_action` result to the
+clipboard. Clipboard support uses `pbcopy` on macOS and `wl-copy`, `xclip`, or
+`xsel` on Linux; the corresponding utility must be installed and accessible.
 
 ```python
 match = {

@@ -124,7 +124,6 @@ def copy_to_clipboard(value: str) -> None:
             input=value,
             text=True,
             check=True,
-            capture_output=True,
         )
     except (OSError, subprocess.CalledProcessError) as error:
         detail = getattr(error, "stderr", None) or str(error)

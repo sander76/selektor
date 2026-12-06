@@ -59,6 +59,8 @@ class State(ABC):
         raise AttributeError("state manager is None")
 
     @abstractmethod
+    def show_footer(self) -> bool: ...
+    @abstractmethod
     def footer(self) -> str: ...
 
     @abstractmethod
@@ -91,12 +93,14 @@ class Result:
 
 @dataclass
 class NormalState(State):
+    _show_footer: bool = False
+
     def footer(self) -> str:
         if self.line_collection.selected_text is not None:
             footer = (
                 f"Match {self.line_collection.selected_number}/"
                 f"{len(self.line_collection.matches)}: {self.line_collection.selected_text}  "
-                "n: next  N: previous  o: open...  y: yank  Enter: select  q: quit"
+                "n: next  N: previous  o: open...  y: yank  h: toggle footer  Enter: select  q: quit"
             )
         else:
             footer = "No matches found. Press Enter or q to quit."
@@ -104,6 +108,7 @@ class NormalState(State):
 
     def watch_key(self, key: int) -> Result | None:
         return_obj = None
+
         if key in (ord("q"), 27):
             return_obj = Result(None)
         if key in (curses.KEY_ENTER, 10, 13):
@@ -129,12 +134,18 @@ class NormalState(State):
             self.line_collection.select_previous()
         elif key == ord("o") and self.line_collection.selected_text is not None:
             self.state_manager.set_state(self.state_manager.opening_state)
-
+        elif key == ord("h"):
+            self._show_footer = not self._show_footer
         return return_obj
+
+    def show_footer(self) -> bool:
+        return self._show_footer
 
 
 @dataclass
 class OpeningState(State):
+    _show_footer: bool = True
+
     def footer(self) -> str:
         selected_match = self.line_collection.selected_match
         if selected_match is None or not selected_match.rule.open_actions:
@@ -144,7 +155,7 @@ class OpeningState(State):
             f"{action.key}: {name}"
             for name, action in selected_match.rule.open_actions.items()
         )
-        return f"{shortcuts}  b: exit open mode"
+        return f"{shortcuts}  b: exit open mode  h: toggle footer"
 
     def watch_key(self, key: int) -> Result | None:
         return_obj = None
@@ -160,7 +171,12 @@ class OpeningState(State):
                 if key == ord(open_action.key):
                     return_obj = Result(open_action.action(match_text))
 
+        if key == ord("h"):
+            self._show_footer = not self._show_footer
         return return_obj
+
+    def show_footer(self) -> bool:
+        return self._show_footer
 
 
 def ensure_color_terminal() -> None:
@@ -297,7 +313,7 @@ def browse_on_terminal(line_collection: LineCollection) -> Result:
 
         line_collection.render(screen, screen_width=usable_columns, screen_height=rows)
 
-        if show_footer:
+        if state_manager.current_state.show_footer():
             footer = state_manager.current_state.footer()
             # Write the footer over the bottom line in the screen.
             screen.addnstr(
@@ -310,22 +326,16 @@ def browse_on_terminal(line_collection: LineCollection) -> Result:
         screen.refresh()
 
     def run(screen: curses.window) -> Result:
-        nonlocal show_footer
         screen.keypad(True)
 
         while True:
             draw(screen)
             key = screen.getch()
 
-            if key == ord("h"):
-                show_footer = not show_footer
-                continue
-
             result = state_manager.current_state.watch_key(key)
             if isinstance(result, Result):
                 return result
 
-    show_footer = False
     return curses.wrapper(run)
 
 

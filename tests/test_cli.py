@@ -18,9 +18,11 @@ import pytest
 from selektor.app import copy_to_clipboard, run
 from selektor.matching import MatchRule, OpenAction, find_matches
 from selektor.terminal import (
+    ORANGE_COLOR,
     LineCollection,
     NormalState,
     OpeningState,
+    RegexState,
     Result,
     StateManager,
     browse_on_terminal,
@@ -102,8 +104,11 @@ def test_line_collection_tracks_matches_and_selection() -> None:
     collection = LineCollection(text, matches)
     first, second, third = collection.matches
 
-    assert collection.lines[0].matches == [first, second]
-    assert collection.lines[1].matches == [third]
+    # every char knows which matches cover it; the newline is not covered.
+    assert collection.chars[0].matches == [first]
+    assert collection.chars[4].matches == [second]
+    assert collection.chars[8].matches == [third]
+    assert collection.chars[7].matches == []
     assert third.selected
 
     collection.select_next()
@@ -116,7 +121,7 @@ def test_line_collection_tracks_matches_and_selection() -> None:
 
     collection.select_previous()
     assert second.selected
-    assert collection.selected_line_index == 0
+    assert collection.selected_number == 2
     assert collection.selected_text == "bar"
 
 
@@ -125,9 +130,13 @@ def test_opening_state_returns_to_normal_state(key: int) -> None:
     collection = LineCollection("foo", find_matches(make_rules("foo"), "foo"))
     normal_state = NormalState(line_collection=collection)
     opening_state = OpeningState(line_collection=collection)
+    regex_state = RegexState(
+        line_collection=collection, text="foo", original_matches=collection.matches
+    )
     state_manager = StateManager(
         opening_state=opening_state,
         normal_state=normal_state,
+        regex_state=regex_state,
     )
     state_manager.set_state(opening_state)
 
@@ -151,7 +160,10 @@ def test_opening_state_displays_and_runs_configured_actions() -> None:
     collection = LineCollection("foo", find_matches(rules, "foo"))
     opening_state = OpeningState(line_collection=collection)
 
-    assert opening_state.footer() == "v: vim  p: pycharm  b: exit open mode"
+    assert (
+        opening_state.footer()
+        == "v: vim  p: pycharm  b: exit open mode  h: toggle footer"
+    )
     vim_result = opening_state.watch_key(ord("v"))
     pycharm_result = opening_state.watch_key(ord("p"))
 
@@ -179,7 +191,7 @@ def test_initial_terminal_view_selects_last_match_and_shows_bottom(
         def getmaxyx(self) -> tuple[int, int]:
             return 4, 40
 
-        def erase(self) -> None:
+        def clear(self) -> None:
             pass
 
         def addstr(self, row: int, column: int, text: str, attribute: int) -> None:
@@ -205,13 +217,21 @@ def test_initial_terminal_view_selects_last_match_and_shows_bottom(
     )
     screen = Screen()
     monkeypatch.setattr("selektor.terminal.curses.wrapper", lambda run: run(screen))
-    monkeypatch.setattr("selektor.terminal.curses.has_colors", lambda: False)
-    monkeypatch.setattr("selektor.terminal.curses.curs_set", lambda visibility: None)
     monkeypatch.setattr("selektor.terminal.ensure_color_terminal", lambda: None)
-    monkeypatch.setattr("selektor.terminal.configure_curses_colors", lambda: None)
+    monkeypatch.setattr("selektor.terminal.COLORS.set", lambda **kwargs: 0)
 
-    assert browse_on_terminal(collection) == Result("last match")
-    assert screen.rendered == [(0, "line 3"), (1, "last match")]
+    assert browse_on_terminal(collection, text) == Result("last match")
+    # content taller than the screen is bottom-anchored: the first drawn row
+    # is "line 1" and the last match sits on the bottom row.
+    rows: dict[int, str] = {}
+    for row, char in screen.rendered:
+        rows[row] = rows.get(row, "") + char
+    assert rows == {
+        0: "line 1",
+        1: "line 2",
+        2: "line 3",
+        3: "last match",
+    }
 
 
 def test_line_render_uses_selected_match_state(
@@ -220,15 +240,19 @@ def test_line_render_uses_selected_match_state(
     text = "foo bar"
     collection = LineCollection(text, find_matches(make_rules("foo", "bar"), text))
     screen = Mock()
-    monkeypatch.setattr("selektor.terminal.curses.color_pair", lambda pair: pair)
+    monkeypatch.setattr("selektor.terminal.COLORS.set", lambda *, fg, bg: fg)
 
-    collection.lines[0].render(screen, 0, len(text), True)
+    collection.render(screen, screen_height=1, screen_width=len(text))
 
     rendered = [(call.args[2], call.args[3]) for call in screen.addstr.call_args_list]
     assert rendered == [
-        ("foo", 1 | curses.A_BOLD),
+        ("f", ORANGE_COLOR),
+        ("o", ORANGE_COLOR),
+        ("o", ORANGE_COLOR),
         (" ", curses.A_NORMAL),
-        ("bar", 2 | curses.A_UNDERLINE),
+        ("b", ORANGE_COLOR | curses.A_UNDERLINE),
+        ("a", ORANGE_COLOR | curses.A_UNDERLINE),
+        ("r", ORANGE_COLOR | curses.A_UNDERLINE),
     ]
 
 
@@ -281,7 +305,6 @@ def test_copy_to_clipboard_uses_available_linux_command(
         input="copied value",
         text=True,
         check=True,
-        capture_output=True,
     )
 
 
@@ -306,7 +329,6 @@ def test_copy_to_clipboard_does_not_try_another_command_after_failure(
         input="copied value",
         text=True,
         check=True,
-        capture_output=True,
     )
     which.assert_called_once_with("wl-copy")
 
@@ -326,7 +348,6 @@ def test_copy_to_clipboard_uses_pbcopy(
         input="copied value",
         text=True,
         check=True,
-        capture_output=True,
     )
 
 
@@ -405,6 +426,9 @@ def test_selects_match_and_writes_only_to_stdout(
 
     os.close(stdout_write)
     fcntl.ioctl(terminal_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
+    # The footer (and its "Match 2/2" marker) is hidden by default; 'h'
+    # toggles it on so the test can wait for the marker below.
+    os.write(terminal_fd, b"h")
     terminal_output = bytearray()
     selected_output = bytearray()
     sent_shortcut = False

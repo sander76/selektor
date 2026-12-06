@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import curses
 import os
+import re
 import sys
 from abc import ABC, abstractmethod
 from collections.abc import Generator
@@ -74,11 +75,13 @@ class State(ABC):
 class StateManager:
     opening_state: State
     normal_state: State
+    regex_state: State
     current_state: State = field(init=False)
 
     def __post_init__(self):
         self.opening_state.add_parent(self)
         self.normal_state.add_parent(self)
+        self.regex_state.add_parent(self)
         self.current_state = self.normal_state
 
     def set_state(self, state: State) -> None:
@@ -100,10 +103,12 @@ class NormalState(State):
             footer = (
                 f"Match {self.line_collection.selected_number}/"
                 f"{len(self.line_collection.matches)}: {self.line_collection.selected_text}  "
-                "n: next  N: previous  o: open...  y: yank  h: toggle footer  Enter: select  q: quit"
+                "n: next  N: previous  o: open...  y: yank  r: regex  h: toggle footer  Enter: select  q: quit"
             )
         else:
-            footer = "No matches found. Press Enter or q to quit."
+            footer = (
+                "No matches found. enter custom regex [r] or press Enter or q to quit."
+            )
         return footer
 
     def watch_key(self, key: int) -> Result | None:
@@ -136,6 +141,9 @@ class NormalState(State):
             self.state_manager.set_state(self.state_manager.opening_state)
         elif key == ord("h"):
             self._show_footer = not self._show_footer
+        elif key == ord("r"):
+            self.state_manager.set_state(self.state_manager.regex_state)
+
         return return_obj
 
     def show_footer(self) -> bool:
@@ -179,6 +187,86 @@ class OpeningState(State):
         return self._show_footer
 
 
+@dataclass
+class RegexState(State):
+    """State for entering a custom regex in the footer.
+
+    The regex is evaluated while typing; on Enter the custom regex
+    replaces the configured matches. Esc restores the original matches.
+    """
+
+    text: str
+    original_matches: list[Matched]
+    buffer: str = ""
+    _error: str | None = field(default=None, init=False)
+
+    def _compile(self, pattern: str) -> re.Pattern[str] | None:
+        regex_result: re.Pattern[str] | None = None
+        try:
+            regex_result = re.compile(pattern)
+            self._error = None
+        except re.error as error:
+            self._error = str(error)
+
+        return regex_result
+
+    def _rule(self, compiled: re.Pattern[str]) -> MatchRule:
+        return MatchRule(
+            regex=compiled,
+            yank_action=lambda match: match,
+            return_action=lambda match: match,
+            open_actions={},
+        )
+
+    def _apply(self, regex_str: str) -> None:
+        regex_result = self._compile(regex_str)
+        if regex_result is not None:
+            self.line_collection.update_matches(
+                find_matches({"custom regex": self._rule(regex_result)}, self.text)
+            )
+
+    def footer(self) -> str:
+        footer = f"regex: {self.buffer}  Enter: apply  Esc: cancel"
+        if self._error is not None:
+            footer = f"regex: {self.buffer}  invalid: {self._error}"
+        return footer
+
+    def watch_key(self, key: int) -> Result | None:
+        if key == 27:  # esc key
+            self._cancel()
+            return None
+
+        if key in (curses.KEY_ENTER, 10, 13):
+            if not self.buffer:
+                return self._cancel()
+            self._apply(self.buffer)
+            self.buffer = ""
+            self.state_manager.set_state(self.state_manager.normal_state)
+            return None
+        if key in (curses.KEY_BACKSPACE, 127, 8):
+            self.buffer = self.buffer[:-1]
+            if self.buffer:
+                self._apply(self.buffer)
+            else:
+                self.line_collection.update_matches(self.original_matches)
+            return None
+
+        if 32 <= key <= 126:
+            self.buffer += chr(key)
+            self._apply(self.buffer)
+            return None
+
+        return None
+
+    def show_footer(self) -> bool:
+        return True
+
+    def _cancel(self) -> None:
+        self.buffer = ""
+        self.line_collection.update_matches(self.original_matches)
+        self.state_manager.set_state(self.state_manager.normal_state)
+
+
 def ensure_color_terminal() -> None:
     term = os.environ.get("TERM", "").lower()
     if not term or term == "dumb":
@@ -217,6 +305,23 @@ class LineCollection:
         self.matches = matches
         if self.matches:
             # select the last item by default at startup.
+            self._selected_index = len(self.matches) - 1
+            self.matches[self._selected_index].selected = True
+        else:
+            self._selected_index = None
+
+    def update_matches(self, matches: list[Matched]) -> None:
+        """Replace the current matches and re-select the last one."""
+        for char in self.chars.values():
+            char.matches.clear()
+        for match in matches:
+            for idx in range(match.start, match.end):
+                self.chars[idx].matches.append(match)
+
+        if self._selected_index is not None and self.matches:
+            self.matches[self._selected_index].selected = False
+        self.matches = matches
+        if self.matches:
             self._selected_index = len(self.matches) - 1
             self.matches[self._selected_index].selected = True
         else:
@@ -300,11 +405,16 @@ class LineCollection:
         self.matches[self._selected_index].selected = True
 
 
-def browse_on_terminal(line_collection: LineCollection) -> Result:
+def browse_on_terminal(line_collection: LineCollection, text: str) -> Result:
     ensure_color_terminal()
     state_manager = StateManager(
         opening_state=OpeningState(line_collection=line_collection),
         normal_state=NormalState(line_collection=line_collection),
+        regex_state=RegexState(
+            line_collection=line_collection,
+            text=text,
+            original_matches=list(line_collection.matches),
+        ),
     )
 
     def draw(screen: curses.window) -> None:
@@ -344,7 +454,7 @@ def browse(text: str, rules: dict[str, MatchRule]) -> Result:
     line_collection = LineCollection(text, matches)
 
     if sys.stdin.isatty() and sys.stdout.isatty():
-        return browse_on_terminal(line_collection)
+        return browse_on_terminal(line_collection, text)
 
     try:
         terminal_fd = os.open("/dev/tty", os.O_RDWR)
@@ -356,7 +466,7 @@ def browse(text: str, rules: dict[str, MatchRule]) -> Result:
     try:
         os.dup2(terminal_fd, 0)
         os.dup2(terminal_fd, 1)
-        return browse_on_terminal(line_collection)
+        return browse_on_terminal(line_collection, text)
     finally:
         os.dup2(saved_stdin, 0)
         os.dup2(saved_stdout, 1)

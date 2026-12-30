@@ -61,6 +61,8 @@ def test_footer_toggles_as_overlay_without_reserving_content_row(
     monkeypatch.setattr("selektor.terminal.COLORS.set", lambda **kwargs: 0)
 
     assert browse_on_terminal(collection, text) == Result("d")
+    # Footer is shown by default; each 'h' toggles it, so it is rendered
+    # on the first and third iterations and hidden in between.
     assert screen.footers == [
         (
             3,
@@ -68,7 +70,14 @@ def test_footer_toggles_as_overlay_without_reserving_content_row(
                 "Match 1/1: d  n: next  N: previous  o: open...  y: yank  "
                 "r: regex  h: toggle footer  Enter: select  q: quit"
             ),
-        )
+        ),
+        (
+            3,
+            (
+                "Match 1/1: d  n: next  N: previous  o: open...  y: yank  "
+                "r: regex  h: toggle footer  Enter: select  q: quit"
+            ),
+        ),
     ]
     assert (3, "d") in screen.rendered
 
@@ -163,13 +172,13 @@ def run_screen(
 
 
 def test_regex_entry_applies_custom_regex(monkeypatch: pytest.MonkeyPatch) -> None:
-    # 'h' shows the footer, 'r' enters regex mode, 'a' is typed and
-    # evaluated live, Enter applies, and the final Enter selects the match.
+    # 'r' enters regex mode, 'a' is typed and evaluated live, Enter
+    # applies, and the final Enter selects the match.
     result, screen = run_screen(
         monkeypatch,
         make_collection("a\n", "x"),
         "a\n",
-        [ord("h"), ord("r"), ord("a"), 13, 10],
+        [ord("r"), ord("a"), 13, 10],
     )
 
     assert result == Result("a")
@@ -191,7 +200,7 @@ def test_regex_entry_invalid_regex_shows_error_and_enter_exits(
         monkeypatch,
         make_collection("d\n", "d"),
         "d\n",
-        [ord("h"), ord("r"), ord("("), 13, 27, ord("q")],
+        [ord("r"), ord("("), 13, 27, ord("q")],
     )
 
     assert result == Result(None)
@@ -211,7 +220,7 @@ def test_regex_entry_backspace_edits_buffer(
         monkeypatch,
         make_collection("a\n", "x"),
         "a\n",
-        [ord("h"), ord("r"), ord("a"), ord("b"), 127, 13, 10],
+        [ord("r"), ord("a"), ord("b"), 127, 13, 10],
     )
 
     assert result == Result("a")
@@ -228,7 +237,7 @@ def test_regex_entry_live_updates_matches_while_typing(
         monkeypatch,
         make_collection("a\n", "x"),
         "a\n",
-        [ord("h"), ord("r"), ord("a"), 27, 10],
+        [ord("r"), ord("a"), 27, 10],
     )
 
     assert result == Result(None)

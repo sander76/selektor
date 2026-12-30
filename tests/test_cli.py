@@ -426,9 +426,8 @@ def test_selects_match_and_writes_only_to_stdout(
 
     os.close(stdout_write)
     fcntl.ioctl(terminal_fd, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 100, 0, 0))
-    # The footer (and its "Match 2/2" marker) is hidden by default; 'h'
-    # toggles it on so the test can wait for the marker below.
-    os.write(terminal_fd, b"h")
+    # The footer (and its "Match 2/2" marker) is shown by default, so the
+    # test can wait for the marker below without toggling anything.
     terminal_output = bytearray()
     selected_output = bytearray()
     sent_shortcut = False

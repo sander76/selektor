@@ -96,7 +96,7 @@ class Result:
 
 @dataclass
 class NormalState(State):
-    _show_footer: bool = False
+    _show_footer: bool = True
 
     def footer(self) -> str:
         if self.line_collection.selected_text is not None:

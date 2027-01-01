@@ -13,8 +13,8 @@ def make_collection(text: str, pattern: str) -> LineCollection:
     rules = {
         "letter": MatchRule(
             regex=re.compile(pattern),
-            yank_action=lambda match: match,
-            return_action=lambda match: match,
+            yank_action=lambda match: match.group(0),
+            return_action=lambda match: match.group(0),
             open_actions={},
         )
     }
@@ -113,8 +113,8 @@ def test_y_shortcut_returns_yank_result(
     rules = {
         "letter": MatchRule(
             regex=re.compile("d"),
-            yank_action=lambda match: f"yanked:{match}",
-            return_action=lambda match: match,
+            yank_action=lambda match: f"yanked:{match.group(0)}",
+            return_action=lambda match: match.group(0),
             open_actions={},
         )
     }

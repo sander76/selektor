@@ -38,8 +38,8 @@ def make_rules(*patterns: str) -> dict[str, MatchRule]:
     return {
         str(index): MatchRule(
             regex=re.compile(pattern),
-            yank_action=lambda match: match,
-            return_action=lambda match: match,
+            yank_action=lambda match: match.group(0),
+            return_action=lambda match: match.group(0),
             open_actions={},
         )
         for index, pattern in enumerate(patterns)
@@ -61,9 +61,9 @@ def test_ignores_zero_width_matches() -> None:
 def test_enter_uses_selected_match_return_action() -> None:
     rules = {
         "python": MatchRule(
-            regex=re.compile("foo"),
-            yank_action=lambda match: match,
-            return_action=lambda match: f"return:{match}",
+            regex=re.compile("(foo)"),
+            yank_action=lambda match: match.group(0),
+            return_action=lambda match: f"return:{match.group(1)}",
             open_actions={},
         )
     }
@@ -79,9 +79,9 @@ def test_enter_uses_selected_match_return_action() -> None:
 def test_y_uses_selected_match_yank_action() -> None:
     rules = {
         "python": MatchRule(
-            regex=re.compile("foo"),
-            yank_action=lambda match: f"yank:{match}",
-            return_action=lambda match: f"return:{match}",
+            regex=re.compile("(foo)"),
+            yank_action=lambda match: f"yank:{match.group(1)}",
+            return_action=lambda match: f"return:{match.group(1)}",
             open_actions={},
         )
     }
@@ -148,12 +148,16 @@ def test_opening_state_returns_to_normal_state(key: int) -> None:
 def test_opening_state_displays_and_runs_configured_actions() -> None:
     rules = {
         "python": MatchRule(
-            regex=re.compile("foo"),
-            yank_action=lambda match: match,
-            return_action=lambda match: match,
+            regex=re.compile("(foo)"),
+            yank_action=lambda match: match.group(0),
+            return_action=lambda match: match.group(0),
             open_actions={
-                "vim": OpenAction(key="v", action=lambda match: f"vim {match}"),
-                "pycharm": OpenAction(key="p", action=lambda match: f"pycharm {match}"),
+                "vim": OpenAction(
+                    key="v", action=lambda match: f"vim {match.group(1)}"
+                ),
+                "pycharm": OpenAction(
+                    key="p", action=lambda match: f"pycharm {match.group(1)}"
+                ),
             },
         )
     }

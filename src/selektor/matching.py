@@ -8,14 +8,14 @@ from dataclasses import dataclass
 @dataclass(frozen=True)
 class OpenAction:
     key: str
-    action: Callable[[str], str]
+    action: Callable[[re.Match[str]], str]
 
 
 @dataclass(frozen=True)
 class MatchRule:
     regex: re.Pattern[str]
-    yank_action: Callable[[str], str]
-    return_action: Callable[[str], str]
+    yank_action: Callable[[re.Match[str]], str]
+    return_action: Callable[[re.Match[str]], str]
     open_actions: dict[str, OpenAction]
 
 

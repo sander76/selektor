@@ -122,7 +122,7 @@ class NormalState(State):
                 return_obj = Result(None)
             else:
                 return_obj = Result(
-                    selected_match.rule.return_action(selected_match.match.group(0))
+                    selected_match.rule.return_action(selected_match.match)
                 )
         if key == ord("y"):
             selected_match = self.line_collection.selected_match
@@ -130,7 +130,7 @@ class NormalState(State):
                 return_obj = None
             else:
                 return_obj = Result(
-                    selected_match.rule.yank_action(selected_match.match.group(0)),
+                    selected_match.rule.yank_action(selected_match.match),
                     action="yank",
                 )
         if key == ord("n"):
@@ -174,10 +174,9 @@ class OpeningState(State):
         if selected_match is None:
             return_obj = None
         else:
-            match_text = selected_match.match.group(0)
             for open_action in selected_match.rule.open_actions.values():
                 if key == ord(open_action.key):
-                    return_obj = Result(open_action.action(match_text))
+                    return_obj = Result(open_action.action(selected_match.match))
 
         if key == ord("h"):
             self._show_footer = not self._show_footer
@@ -213,8 +212,8 @@ class RegexState(State):
     def _rule(self, compiled: re.Pattern[str]) -> MatchRule:
         return MatchRule(
             regex=compiled,
-            yank_action=lambda match: match,
-            return_action=lambda match: match,
+            yank_action=lambda match: match.group(0),
+            return_action=lambda match: match.group(0),
             open_actions={},
         )
 

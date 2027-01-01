@@ -15,7 +15,7 @@ Open-action `key` values are single-character shortcuts shown with their names
 in the open menu. All entries are enabled; matches are browsed in the order they
 occur in the input.
 If matches overlap or begin at the same position, each is selectable. All
-actions receive the matched text and return a string. Enter prints the
+actions receive a `re.Match` object and return a string. Enter prints the
 `return_action` result, and `y` copies the `yank_action` result to the
 clipboard. Clipboard support uses `pbcopy` on macOS and `wl-copy`, `xclip`, or
 `xsel` on Linux; the corresponding utility must be installed and accessible.
@@ -24,10 +24,10 @@ clipboard. Clipboard support uses `pbcopy` on macOS and `wl-copy`, `xclip`, or
 match = {
     "python": {
         "regex": r"[\w./-]+\.py",
-        "yank_action": lambda match: match,
-        "return_action": lambda match: match,
+        "yank_action": lambda match: match.group(0),
+        "return_action": lambda match: match.group(0),
         "open_actions": {
-            "vim": {"key": "v", "action": lambda match: f"vim {match}"},
+            "vim": {"key": "v", "action": lambda match: f"vim {match.group(0)}"},
         },
     },
 }
